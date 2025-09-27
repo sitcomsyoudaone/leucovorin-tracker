@@ -1,0 +1,236 @@
+index.html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Leucovorin Tracker</title>
+  <style>
+    :root{
+      --bg:#f6f7fb;--card:#fff;--ink:#1f2937;--muted:#6b7280;
+      --primary:#2563eb;--border:#e5e7eb;--accent:#eef2ff;
+      --radius:14px;
+    }
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;line-height:1.4}
+    .container{max-width:1040px;margin:0 auto;padding:20px 16px 60px}
+    header{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+    h1{font-size:22px;margin:0}
+    .muted{color:var(--muted);font-size:14px}
+    .card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:16px;margin:16px 0}
+    .row{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+    .spacer{flex:1}
+    .btn{appearance:none;border:1px solid var(--border);background:#fff;border-radius:12px;padding:10px 14px;cursor:pointer}
+    .btn:hover{background:#fafafa}
+    .grid{display:grid;gap:12px}
+    @media(min-width:720px){.grid.cols-4{grid-template-columns:repeat(4,1fr)}}
+    label.small{font-size:12px;color:var(--muted);display:block;margin-bottom:6px}
+    input[type="time"], input[type="date"], textarea{width:100%;padding:10px 12px;border:1px solid var(--border);border-radius:12px}
+    textarea{min-height:80px;resize:vertical}
+    .intervals{background:#f8fafc;border:1px solid var(--border);border-radius:12px;padding:10px}
+    .interval-row{display:grid;grid-template-columns:140px 1fr 1fr 1fr;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)}
+    .interval-row:last-child{border-bottom:none}
+    .pill{display:inline-flex;align-items:center;gap:6px;padding:8px 10px;border:1px solid var(--border);border-radius:999px;background:#fff;cursor:pointer;user-select:none}
+    .pill.active{background:var(--accent);border-color:#c7d2fe}
+    .badges{display:flex;gap:8px;flex-wrap:wrap}
+    .checkboxes{display:flex;gap:14px;flex-wrap:wrap;align-items:center}
+    .day-card{border-radius:16px}
+    .subtle{font-size:13px;color:var(--muted)}
+    .footer{font-size:12px;color:var(--muted);padding-top:16px}
+    .title{font-weight:600}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Leucovorin Tracker</h1>
+        <div class="muted">Log dose times, mood, energy, speech/focus, and sleep. Data is stored only on your device.</div>
+      </div>
+      <div class="spacer"></div>
+      <div class="row">
+        <button class="btn" id="exportCsv">Export CSV</button>
+        <button class="btn" id="exportJson">Export JSON</button>
+        <button class="btn" id="printBtn">Print</button>
+      </div>
+    </header>
+
+    <section class="card">
+      <div class="row">
+        <label class="small">Week starting (Mon):
+          <input type="date" id="weekStart">
+        </label>
+        <div class="spacer"></div>
+        <div class="row">
+          <button class="btn" id="prevWeek">⟵ Prev</button>
+          <button class="btn" id="thisWeek">Today’s Week</button>
+          <button class="btn" id="nextWeek">Next ⟶</button>
+        </div>
+      </div>
+      <div class="subtle" id="patternLine">Inferred pattern: <span class="title" id="patternText">insufficient data</span></div>
+    </section>
+
+    <div id="week"></div>
+
+    <div class="footer">
+      Tip: Aim for morning & early-afternoon doses; avoid bedtime if it causes alertness. Use CSV export to share with your clinician.
+    </div>
+  </div>
+
+<script>
+(function(){
+  const storeKey = 'leucovorin-tracker-v1';
+  const $ = (sel, root=document) => root.querySelector(sel);
+  const todayISO = () => new Date().toISOString().slice(0,10);
+
+  const intervals = [
+    { label: '+0–2h', key: '0_2' },
+    { label: '+3–4h', key: '3_4' },
+    { label: '+5–6h', key: '5_6' },
+    { label: 'Before next dose', key: 'before_next' },
+  ];
+  const opts = {
+    mood: [ {v:2,l:'😀'}, {v:1,l:'😐'}, {v:0,l:'😞'} ],
+    energy: [ {v:2,l:'🔋⬆️'}, {v:1,l:'🔋='}, {v:0,l:'🔋⬇️'} ],
+    speech: [ {v:2,l:'🗣️⬆️'}, {v:1,l:'🗣️='}, {v:0,l:'🗣️⬇️'} ],
+  };
+
+  function load(){ try{ return JSON.parse(localStorage.getItem(storeKey)) || {days:{}} }catch{ return {days:{}} } }
+  function save(data){ try{ localStorage.setItem(storeKey, JSON.stringify(data)) }catch{} }
+
+  function mondayOf(date){
+    const d = new Date(date + 'T00:00:00');
+    const day = d.getDay(); const diff = (day === 0 ? -6 : 1) - day;
+    d.setDate(d.getDate() + diff);
+    return d.toISOString().slice(0,10);
+  }
+  function addDays(iso, n){ const d = new Date(iso + 'T00:00:00'); d.setDate(d.getDate() + n); return d.toISOString().slice(0,10); }
+
+  function pills(name, value, onSelect){
+    const box = document.createElement('div'); box.className = 'badges';
+    ({mood:opts.mood, energy:opts.energy, speech:opts.speech}[name]).forEach(o=>{
+      const b=document.createElement('button'); b.type='button';
+      b.className='pill'+(value===o.v?' active':''); b.textContent=o.l;
+      b.onclick=()=>onSelect(o.v); box.appendChild(b);
+    }); return box;
+  }
+
+  function renderPattern(){
+    const data = load(); const ws = $('#weekStart').value || mondayOf(todayISO());
+    let short=0,long=0,total=0;
+    for(let i=0;i<7;i++){
+      const d = data.days[addDays(ws,i)];
+      if(!d||!d.intervals) continue;
+      const early=d.intervals['0_2'], late=d.intervals['5_6'];
+      if(early&&late){
+        const e=(early.mood??1)+(early.energy??1)+(early.speech??1);
+        const l=(late.mood??1)+(late.energy??1)+(late.speech??1);
+        if(l<=e-2) short++; else long++; total++;
+      }
+    }
+    $('#patternText').textContent = !total ? 'insufficient data' : (short>long ? '~3h pattern (effects fade by 5–6h)' : (long>short ? '~6h pattern (effects sustained)' : 'mixed pattern'));
+  }
+
+  function dayCard(date, data){
+    const d=data.days[date]||{intervals:{}};
+    const wrap=document.createElement('section'); wrap.className='card day-card';
+
+    const head=document.createElement('div'); head.className='row';
+    const title=document.createElement('div'); title.className='title'; title.textContent=date;
+    const spacer=document.createElement('div'); spacer.className='spacer';
+    const clear=document.createElement('button'); clear.className='btn'; clear.textContent='Clear';
+    clear.onclick=()=>{ data.days[date]={intervals:{}}; save(data); renderWeek(); };
+    head.append(title,spacer,clear);
+
+    const grid=document.createElement('div'); grid.className='grid cols-4';
+    grid.innerHTML=`
+      <div><label class="small">AM Dose (time)</label><input type="time" value="${d.amDose||''}" data-k="amDose"></div>
+      <div><label class="small">PM Dose (time)</label><input type="time" value="${d.pmDose||''}" data-k="pmDose"></div>
+      <div><label class="small">Bedtime</label><input type="time" value="${d.bedtime||''}" data-k="bedtime"></div>
+      <div class="checkboxes">
+        <label><input type="checkbox" ${d.sleepEasy?'checked':''} data-k="sleepEasy"> Fell asleep easily</label>
+        <label><input type="checkbox" ${d.nightWakings?'checked':''} data-k="nightWakings"> Night wakings</label>
+        <label><input type="checkbox" ${d.vividDreams?'checked':''} data-k="vividDreams"> Vivid dreams</label>
+      </div>`;
+    grid.querySelectorAll('input').forEach(inp=>{
+      inp.onchange=(e)=>{
+        const k=e.target.dataset.k;
+        const val=(e.target.type==='checkbox')?e.target.checked:e.target.value;
+        data.days[date]=Object.assign({intervals:{}},data.days[date],{[k]:val}); save(data);
+      };
+    });
+
+    const box=document.createElement('div'); box.className='intervals';
+    const head2=document.createElement('div'); head2.className='row subtle';
+    head2.innerHTML='<div style="width:140px">Interval</div><div class="spacer"></div><div style="width:33%">Mood</div><div style="width:33%">Energy</div><div style="width:33%">Speech/Focus</div>';
+    box.appendChild(head2);
+
+    const intervals=[{label:'+0–2h',key:'0_2'},{label:'+3–4h',key:'3_4'},{label:'+5–6h',key:'5_6'},{label:'Before next dose',key:'before_next'}];
+    intervals.forEach(iv=>{
+      const rec=(d.intervals&&d.intervals[iv.key])||{};
+      const row=document.createElement('div'); row.className='interval-row';
+      const lab=document.createElement('div'); lab.textContent=iv.label;
+      const m=pills('mood',rec.mood,(v)=>setRec(iv.key,Object.assign({},rec,{mood:v})));
+      const e=pills('energy',rec.energy,(v)=>setRec(iv.key,Object.assign({},rec,{energy:v})));
+      const s=pills('speech',rec.speech,(v)=>setRec(iv.key,Object.assign({},rec,{speech:v})));
+      row.append(lab,m,e,s); box.appendChild(row);
+    });
+
+    function setRec(key,newRec){
+      const base=data.days[date]||{intervals:{}};
+      data.days[date]=Object.assign({},base,{intervals:Object.assign({},base.intervals||{},{[key]:newRec})});
+      save(data); renderPattern();
+    }
+
+    const notes=document.createElement('div');
+    notes.innerHTML='<label class="small">Notes</label><textarea placeholder="Observations, triggers, side effects, meals, etc.">'+(d.notes||'')+'</textarea>';
+    notes.querySelector('textarea').oninput=(e)=>{
+      const base=data.days[date]||{intervals:{}};
+      data.days[date]=Object.assign({},base,{notes:e.target.value}); save(data);
+    };
+
+    wrap.append(head,grid,box,notes);
+    return wrap;
+  }
+
+  function renderWeek(){
+    const data=load();
+    const ws=$('#weekStart').value||mondayOf(todayISO());
+    const container=document.getElementById('week'); container.innerHTML='';
+    for(let i=0;i<7;i++){ const date=addDays(ws,i); container.appendChild(dayCard(date,data)); }
+    renderPattern();
+  }
+
+  document.getElementById('exportCsv').onclick=function(){
+    const data=load();
+    const rows=[['date','amDose','pmDose','interval','mood','energy','speech','notes','bedtime','sleepEasy','nightWakings','vividDreams']];
+    Object.entries(data.days).forEach(([date,d])=>{
+      const base={date,amDose:d.amDose||'',pmDose:d.pmDose||'',notes:d.notes||'',bedtime:d.bedtime||'',sleepEasy:d.sleepEasy?'yes':'',nightWakings:d.nightWakings?'yes':'',vividDreams:d.vividDreams?'yes':''};
+      ['0_2','3_4','5_6','before_next'].forEach(k=>{
+        const label={0_2:'+0–2h',3_4:'+3–4h',5_6:'+5–6h',before_next:'Before next dose'}[k];
+        const r=d.intervals?.[k]||{};
+        rows.push([base.date,base.amDose,base.pmDose,label,r.mood??'',r.energy??'',r.speech??'',base.notes,base.bedtime,base.sleepEasy,base.nightWakings,base.vividDreams]);
+      });
+    });
+    const csv = rows.map(r=>r.map(c=>`"${String(c).replaceAll('"','""')}"`).join(',')).join('\n');
+    const blob=new Blob([csv],{type:'text/csv'}); const a=document.createElement('a');
+    a.href=URL.createObjectURL(blob); a.download=`leucovorin-tracker-${todayISO()}.csv`; a.click();
+  };
+  document.getElementById('exportJson').onclick=function(){
+    const blob=new Blob([JSON.stringify(load(),null,2)],{type:'application/json'});
+    const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=`leucovorin-tracker-${todayISO()}.json`; a.click();
+  };
+  document.getElementById('printBtn').onclick=()=>window.print();
+
+  const start=(function(){ const d=new Date(); const day=d.getDay(); const diff=(day===0?-6:1)-day; d.setDate(d.getDate()+diff); return d.toISOString().slice(0,10); })();
+  document.getElementById('weekStart').value=start;
+  document.getElementById('weekStart').onchange=renderWeek;
+  document.getElementById('prevWeek').onclick=()=>{ const el=document.getElementById('weekStart'); const d=new Date(el.value+'T00:00:00'); d.setDate(d.getDate()-7); el.value=d.toISOString().slice(0,10); renderWeek(); };
+  document.getElementById('nextWeek').onclick=()=>{ const el=document.getElementById('weekStart'); const d=new Date(el.value+'T00:00:00'); d.setDate(d.getDate()+7); el.value=d.toISOString().slice(0,10); renderWeek(); };
+  document.getElementById('thisWeek').onclick=()=>{ const el=document.getElementById('weekStart'); const d=new Date(); const day=d.getDay(); const diff=(day===0?-6:1)-day; d.setDate(d.getDate()+diff); el.value=d.toISOString().slice(0,10); renderWeek(); };
+
+  renderWeek();
+})();
+</script>
+</body>
+</html>
